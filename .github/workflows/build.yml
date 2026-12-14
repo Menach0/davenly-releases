@@ -30,7 +30,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: Menach0/davenly-app
           token: ${{ secrets.RELEASES_TOKEN }}
@@ -47,7 +47,7 @@ jobs:
             echo "skip=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is already published"
           fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         if: steps.v.outputs.skip != '1'
         with:
           distribution: temurin
