@@ -27,6 +27,7 @@ jobs:
     env:
       # the signing certificate of the installed app: a different key could never update it
       CERT_SHA256: D7:21:3D:BE:4F:F4:9D:58:EF:E2:A8:25:4D:2C:50:9D:9D:62:9A:7B:C5:D3:74:33:07:82:E4:54:9F:9B:64:4B
+      SIGNER: d7213dbe4ff49d58efe2a8254d2c509d9d629a7bc5d374330782e4549f9b644b
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Code
@@ -43,8 +44,15 @@ jobs:
           code=$(grep -oP 'def appVersion = \K[0-9]+' src/app/build.gradle)
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "name=0.1.$code" >> "$GITHUB_OUTPUT"
+          # published, and with the app's key (recorded in its version.json): nothing to do.
+          # Published without it (an early build signed with another key): built again and replaced.
           if gh release view "v0.1.$code" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is already published"
+            gh release download "v0.1.$code" --repo "$GITHUB_REPOSITORY" -p version.json -O old.json 2>/dev/null || true
+            if grep -q "\"signer\": \"$SIGNER\"" old.json 2>/dev/null; then
+              echo "skip=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is already published"
+            else
+              echo "replace=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is published without the app's key: replacing it"
+            fi
           fi
 
       - uses: actions/setup-java@v5
@@ -59,15 +67,22 @@ jobs:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           test -n "$KEYSTORE_B64" || { echo "KEYSTORE_B64 secret is missing"; exit 1; }
-          mkdir -p ~/.android
-          echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep -q "SHA256: $CERT_SHA256" \
+          key="$RUNNER_TEMP/davenly.keystore"
+          echo "$KEYSTORE_B64" | base64 -d > "$key"
+          keytool -list -v -keystore "$key" -storepass android | grep -q "SHA256: $CERT_SHA256" \
             || { echo "Not the key the installed app was signed with"; exit 1; }
+          echo "DAVENLY_KEYSTORE=$key" >> "$GITHUB_ENV"  # app/build.gradle signs with it
 
       - name: Build
         if: steps.v.outputs.skip != '1'
         working-directory: src
-        run: ./gradlew assembleDebug -q
+        run: |
+          ./gradlew assembleDebug -q
+          # never publish an APK that can't update the installed app
+          signer=$("$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs \
+            app/build/outputs/apk/debug/app-debug.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          echo "signed by $signer"
+          test "$signer" = "$SIGNER" || { echo "The APK is not signed with the app's key"; exit 1; }
 
       - name: Publish
         if: steps.v.outputs.skip != '1'
@@ -79,8 +94,12 @@ jobs:
           python3 - <<'PY'
           import json
           notes = open("notes.txt").read().strip()
-          json.dump({"code": int("${{ steps.v.outputs.code }}"), "name": "${{ steps.v.outputs.name }}", "notes": notes},
+          json.dump({"code": int("${{ steps.v.outputs.code }}"), "name": "${{ steps.v.outputs.name }}", "notes": notes,
+                     "signer": "${{ env.SIGNER }}"},
                     open("version.json", "w"), ensure_ascii=False)
           PY
+          if [ "${{ steps.v.outputs.replace }}" = "1" ]; then
+            gh release delete "v${{ steps.v.outputs.name }}" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y
+          fi
           gh release create "v${{ steps.v.outputs.name }}" Davenly.apk version.json \
             --repo "$GITHUB_REPOSITORY" --title "Davenly ${{ steps.v.outputs.name }}" --notes-file notes.txt --latest
