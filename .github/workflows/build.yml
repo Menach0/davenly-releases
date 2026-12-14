@@ -1,6 +1,6 @@
 # Builds Davenly from its (private) code and publishes it here, where the app's
 # "Check for updates" finds it: releases/latest/download/version.json and Davenly.apk.
-# Runs every hour (and by hand); builds only when the code has a version number
+# Runs every hour, by hand, and when this file changes; builds only when the code has a version number
 # that isn't published yet.
 #
 # Secrets (Settings > Secrets and variables > Actions):
