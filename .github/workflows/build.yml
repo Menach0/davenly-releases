@@ -42,16 +42,19 @@ jobs:
         id: v
         run: |
           code=$(grep -oP 'def appVersion = \K[0-9]+' src/app/build.gradle)
+          # the name people see (0.2.0 …), raised with the number; before it was kept: 0.1.<number>
+          name=$(grep -oP 'def appName = "\K[^"]+' src/app/build.gradle || true)
+          [ -n "$name" ] || name="0.1.$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "name=0.1.$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
           # published, and with the app's key (recorded in its version.json): nothing to do.
           # Published without it (an early build signed with another key): built again and replaced.
-          if gh release view "v0.1.$code" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release download "v0.1.$code" --repo "$GITHUB_REPOSITORY" -p version.json -O old.json 2>/dev/null || true
+          if gh release view "v$name" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "v$name" --repo "$GITHUB_REPOSITORY" -p version.json -O old.json 2>/dev/null || true
             if grep -q "\"signer\": \"$SIGNER\"" old.json 2>/dev/null; then
-              echo "skip=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is already published"
+              echo "skip=1" >> "$GITHUB_OUTPUT"; echo "$name is already published"
             else
-              echo "replace=1" >> "$GITHUB_OUTPUT"; echo "0.1.$code is published without the app's key: replacing it"
+              echo "replace=1" >> "$GITHUB_OUTPUT"; echo "$name is published without the app's key: replacing it"
             fi
           fi
 
