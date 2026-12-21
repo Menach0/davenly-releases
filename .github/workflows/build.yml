@@ -37,6 +37,7 @@ jobs:
           token: ${{ secrets.RELEASES_TOKEN }}
           fetch-depth: 0
           path: src
+          persist-credentials: false # the token is not left in the checkout for later steps
 
       - name: Version
         id: v
@@ -80,7 +81,12 @@ jobs:
         if: steps.v.outputs.skip != '1'
         working-directory: src
         run: |
-          ./gradlew assembleDebug -q
+          # the library servers sometimes answer "too many requests": tried again after a pause
+          for wait in 60 180 0; do
+            ./gradlew assembleDebug -q && break
+            [ "$wait" = 0 ] && exit 1
+            sleep "$wait"
+          done
           # never publish an APK that can't update the installed app
           signer=$("$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs \
             app/build/outputs/apk/debug/app-debug.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
