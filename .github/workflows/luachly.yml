@@ -1,0 +1,107 @@
+# Builds Luachly from its (private) code and publishes it in Menach0/davenly-releases, where the app
+# looks for updates: releases/download/luachly/version.json and Luachly.apk.
+#
+# It lives there as .github/workflows/luachly.yml; this is the copy to read and change. The release is
+# never marked "latest": Davenly's own updates go by that.
+#
+# Secrets (Settings > Secrets and variables > Actions, in davenly-releases):
+#   RELEASES_TOKEN        the token Davenly's build uses, with Contents (read) on Menach0/luachly-app too
+#   LUACHLY_KEYSTORE_B64  the signing key, base64 (the key the installed app was signed with)
+# Until LUACHLY_KEYSTORE_B64 is there, it does nothing.
+name: Luachly
+
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: luachly
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # the signing certificate of the installed app: a different key could never update it
+      SIGNER: 89db0e969aea457b70e90f72451a5cd4df28d5d4ea81a169a8d20924638d3023
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Ready
+        id: ready
+        env:
+          KEYSTORE_B64: ${{ secrets.LUACHLY_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "yes=1" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Waiting for the LUACHLY_KEYSTORE_B64 secret"; fi
+
+      - name: Code
+        if: steps.ready.outputs.yes == '1'
+        uses: actions/checkout@v5
+        with:
+          repository: Menach0/luachly-app
+          token: ${{ secrets.RELEASES_TOKEN }}
+          fetch-depth: 0
+          path: src
+          persist-credentials: false
+
+      - name: Version
+        id: v
+        if: steps.ready.outputs.yes == '1'
+        run: |
+          code=$(grep -oP 'def appVersion = \K[0-9]+' src/app/build.gradle)
+          name=$(grep -oP 'def appName = "\K[^"]+' src/app/build.gradle)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          gh release download luachly --repo "$GITHUB_REPOSITORY" -p version.json -O old.json 2>/dev/null || echo '{}' > old.json
+          if [ "$(python3 -c 'import json; print(json.load(open("old.json")).get("code", 0))')" -ge "$code" ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "$name is already published"
+          fi
+
+      - uses: actions/setup-java@v5
+        if: steps.ready.outputs.yes == '1' && steps.v.outputs.skip != '1'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build
+        if: steps.ready.outputs.yes == '1' && steps.v.outputs.skip != '1'
+        working-directory: src
+        env:
+          KEYSTORE_B64: ${{ secrets.LUACHLY_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "The LUACHLY_KEYSTORE_B64 secret is missing"; exit 1; }
+          export LUACHLY_KEYSTORE="$RUNNER_TEMP/luachly.keystore"
+          echo "$KEYSTORE_B64" | base64 -d > "$LUACHLY_KEYSTORE"
+          for wait in 60 180 0; do # the library servers sometimes answer "too many requests"
+            ./gradlew assemblePreview -q && break
+            [ "$wait" = 0 ] && exit 1
+            sleep "$wait"
+          done
+          cp app/build/outputs/apk/preview/app-preview.apk ../Luachly.apk
+          signer=$("$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs \
+            ../Luachly.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          test "$signer" = "$SIGNER" || { echo "Signed by $signer, not the app's key"; exit 1; }
+
+      - name: Publish
+        if: steps.ready.outputs.yes == '1' && steps.v.outputs.skip != '1'
+        env:
+          CODE: ${{ steps.v.outputs.code }}
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          cp src/release-notes.txt notes.txt # what's new, as people read it
+          python3 - <<'PY'
+          import json, os
+          json.dump({"code": int(os.environ["CODE"]), "name": os.environ["NAME"], "notes": open("notes.txt").read().strip()},
+                    open("version.json", "w"), ensure_ascii=False)
+          PY
+          gh release view luachly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create luachly --repo "$GITHUB_REPOSITORY" --title "Luachly" --notes "The newest Luachly." --latest=false
+          # the app itself first: the phones look at version.json
+          gh release upload luachly Luachly.apk --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload luachly version.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit luachly --repo "$GITHUB_REPOSITORY" --title "Luachly $NAME" --notes-file notes.txt --latest=false
+          # Davenly's updates go by "latest": it must still be Davenly's
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          case "$latest" in v*) echo "latest is still $latest";; *) echo "latest is $latest, not Davenly's"; exit 1;; esac
